@@ -1,0 +1,727 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>amplysocial: Funil de Captação</title>
+    <!-- Carregando Tailwind CSS para estilização moderna e responsiva -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Define a fonte Montserrat, muito usada para designs modernos e profissionais */
+        @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@100..900&display=swap');
+        
+        body {
+            font-family: 'Montserrat', sans-serif;
+            background-color: #000000; /* Fundo preto conforme a marca */
+            color: #ffffff; /* Texto principal branco */
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            padding: 16px;
+        }
+
+        #app-container {
+            width: 100%;
+            max-width: 480px; /* Largura máxima ideal para link de bio (mobile) */
+            background-color: #1a1a1a; /* Um preto um pouco mais suave para o card */
+            border-radius: 20px;
+            padding: 32px 24px;
+            box-shadow: 0 10px 30px rgba(255, 60, 0, 0.4); /* Sombra vibrante laranja */
+        }
+        
+        /* Classe para o botão principal Laranja */
+        .btn-primary {
+            background-color: #ff3c00;
+            color: #000000; /* Texto preto */
+            font-weight: 700;
+            transition: all 0.2s ease;
+        }
+
+        .btn-primary:hover:not(:disabled) {
+            background-color: #ff5c20;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 10px rgba(255, 60, 0, 0.6);
+        }
+
+        .btn-secondary {
+            background-color: #ffffff; /* Fundo branco */
+            color: #000000; /* Texto preto */
+            font-weight: 600;
+            transition: all 0.2s ease;
+        }
+
+        .btn-secondary:hover:not(:disabled) {
+            background-color: #f0f0f0;
+        }
+
+        .btn-secondary.active, .btn-primary.active {
+            border: 3px solid #ff3c00;
+            transform: scale(1.05);
+            box-shadow: 0 0 10px rgba(255, 60, 0, 0.8);
+        }
+
+        /* Estilo para a barra de progresso */
+        #progress-bar {
+            height: 8px;
+            background-color: #333333;
+            border-radius: 4px;
+            overflow: hidden;
+            margin-bottom: 20px;
+        }
+
+        #progress-bar-fill {
+            height: 100%;
+            background-color: #ff3c00;
+            transition: width 0.4s ease-out;
+        }
+
+        /* Estilo para campos de texto/seleção */
+        input[type="text"], textarea {
+            background-color: #000000;
+            color: #ffffff;
+            border: 2px solid #333333;
+            padding: 12px;
+            border-radius: 10px;
+            width: 100%;
+            transition: border-color 0.2s;
+        }
+
+        input[type="text"]:focus, textarea:focus {
+            outline: none;
+            border-color: #ff3c00;
+        }
+        
+        /* Animações de transição de etapa */
+        .transition-enter-active, .transition-leave-active {
+            transition: opacity 0.3s ease, transform 0.3s ease;
+        }
+        .transition-enter-from, .transition-leave-to {
+            opacity: 0;
+            transform: translateY(10px);
+        }
+
+    </style>
+</head>
+<body>
+    <div id="app-container">
+        <!-- Barra de Progresso (Visível a partir da primeira pergunta) -->
+        <div id="progress-bar" class="hidden">
+            <div id="progress-bar-fill" style="width: 0%;"></div>
+        </div>
+
+        <div id="content" class="transition-enter-active transition-enter-from">
+            <!-- Conteúdo dinâmico será injetado aqui pelo JavaScript -->
+        </div>
+
+        <!-- Área de Mensagens (para exibir erros ou informações) -->
+        <div id="message-area" class="mt-4 text-center text-red-500 font-semibold hidden"></div>
+    </div>
+
+    <!-- Scripts do Firebase e Lógica da Aplicação -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Ativa o log de debug do Firestore, se necessário
+        // setLogLevel('debug'); 
+
+        // 1. Variáveis Globais (fornecidas pelo ambiente Canvas)
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-amplysocial-app';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        
+        const apiKey = ""; // Chave da API Gemini (será fornecida em tempo de execução)
+        const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+        const whatsappNumber = '5511959271188';
+
+        // 2. Configuração Firebase
+        let app, db, auth;
+        let userId = null;
+        let isAuthReady = false;
+
+        const collectionPath = `artifacts/${appId}/public/data/amplysocial_leads`;
+
+        // 3. Estado da Aplicação
+        const state = {
+            currentStep: 0,
+            data: {
+                satisfacao_insta: null,
+                entendimento_gestao: null,
+                identidade_visual: null,
+                estrategia_conteudo: null,
+                nome_completo: '',
+                nome_empresa: '',
+                nicho: '',
+                paleta_cores: '',
+                possui_logotipo: null,
+                servicos_desejados: [],
+            },
+            aiReport: null,
+            loading: false,
+        };
+
+        // 4. Mapeamento das Etapas e Perguntas
+        const STAGES = {
+            WELCOME: 0,
+            Q1_SATISFACTION: 1,
+            Q2_UNDERSTANDING: 2,
+            Q3_VISUAL_IDENTITY: 3,
+            Q4_STRATEGY: 4,
+            INTERMEDIATE: 5,
+            FORM: 6,
+            LOADING: 7,
+            REPORT: 8,
+        };
+
+        const questions = [
+            { id: 'satisfacao_insta', label: 'Quão satisfeito você está com o Instagram da sua empresa?', type: 'stars', options: [1, 2, 3, 4, 5] },
+            { id: 'entendimento_gestao', label: 'Você entende como funciona a gestão de redes sociais?', type: 'buttons', options: [
+                { value: 'sim', text: '✅ Sim' },
+                { value: 'nao', text: '❌ Não' },
+                { value: 'um_pouco', text: '🤔 Um pouco' },
+            ]},
+            { id: 'identidade_visual', label: 'Seu Instagram tem uma identidade visual definida?', type: 'buttons', options: [
+                { value: 'sim', text: '🎨 Sim' },
+                { value: 'nao', text: 'Ainda Não' },
+            ]},
+            { id: 'estrategia_conteudo', label: 'Seu conteúdo tem estratégia ou é postado sem planejamento?', type: 'buttons', options: [
+                { value: 'planejado', text: '📅 Planejado' },
+                { value: 'aleatorio', text: '📲 Aleatório' },
+            ]},
+        ];
+
+        const serviceOptions = [
+            'Ajuste de perfil e branding',
+            'Gestão de redes sociais',
+            'Criação de identidade visual',
+            'Produção de conteúdo fotográfico e audiovisual',
+            'Criação de artes gráficas',
+            'Edição de fotos e vídeos simples',
+            'Criação de sites e lojas online',
+            'Branding e design visual completo',
+            'Consultoria e planejamento',
+            'Acompanhamento e monitoramento'
+        ];
+        
+        // 5. Funções de Utilidade e Firebase
+
+        async function initFirebase() {
+            try {
+                if (Object.keys(firebaseConfig).length === 0) {
+                    console.error("Firebase config is empty. Cannot initialize.");
+                    return;
+                }
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+                
+                userId = auth.currentUser?.uid || crypto.randomUUID();
+                isAuthReady = true;
+                
+                // Renderiza a primeira etapa após o sucesso da autenticação
+                renderStep(); 
+            } catch (error) {
+                console.error("Erro ao inicializar Firebase ou autenticar:", error);
+                document.getElementById('content').innerHTML = `
+                    <p class="text-red-500 text-center">
+                        Erro crítico ao conectar ao serviço. Verifique o console.
+                    </p>
+                `;
+            }
+        }
+
+        async function saveDataToFirestore() {
+            if (!isAuthReady || !db) return;
+            try {
+                const docRef = await addDoc(collection(db, collectionPath), {
+                    userId: userId,
+                    timestamp: new Date(),
+                    ...state.data,
+                    aiReport: state.aiReport,
+                    appId: appId
+                });
+                console.log("Lead salvo com sucesso no Firestore. Documento ID:", docRef.id);
+            } catch (e) {
+                console.error("Erro ao salvar dados no Firestore:", e);
+            }
+        }
+
+        // Função para realizar chamadas à API com backoff exponencial
+        async function callApiWithBackoff(apiUrl, payload, maxRetries = 5) {
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const response = await fetch(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (response.ok) {
+                        return await response.json();
+                    } else if (response.status === 429 && i < maxRetries - 1) {
+                        const delay = Math.pow(2, i) * 1000 + Math.random() * 1000;
+                        console.warn(`API Rate Limit (429). Retrying in ${delay.toFixed(0)}ms...`);
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        continue;
+                    } else {
+                        throw new Error(`API returned status ${response.status}: ${response.statusText}`);
+                    }
+                } catch (error) {
+                    if (i === maxRetries - 1) {
+                        throw new Error(`API call failed after ${maxRetries} attempts: ${error.message}`);
+                    }
+                    const delay = Math.pow(2, i) * 1000 + Math.random() * 1000;
+                    console.warn(`API Error: ${error.message}. Retrying in ${delay.toFixed(0)}ms...`);
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                }
+            }
+        }
+
+
+        // 6. Funções de Controle do Fluxo
+
+        function nextStep(transition = true) {
+            if (state.currentStep < STAGES.REPORT) {
+                state.currentStep++;
+                if (state.currentStep === STAGES.LOADING) {
+                    generateReportAndAdvance();
+                } else {
+                    renderStep(transition);
+                }
+            }
+        }
+
+        function updateProgress() {
+            const progressBar = document.getElementById('progress-bar');
+            const fill = document.getElementById('progress-bar-fill');
+            const totalSteps = questions.length + 1; // 4 perguntas + 1 formulário (contando o form como 1 etapa)
+            const currentQuestionStep = state.currentStep >= STAGES.FORM ? 5 : state.currentStep;
+            
+            const progress = (currentQuestionStep / totalSteps) * 100;
+            
+            if (state.currentStep >= STAGES.Q1_SATISFACTION && state.currentStep <= STAGES.FORM) {
+                progressBar.classList.remove('hidden');
+                fill.style.width = `${progress}%`;
+            } else {
+                progressBar.classList.add('hidden');
+            }
+        }
+
+        function showError(message) {
+            const area = document.getElementById('message-area');
+            area.textContent = message;
+            area.classList.remove('hidden');
+            setTimeout(() => area.classList.add('hidden'), 5000);
+        }
+
+        function handleQuestionAnswer(questionId, value) {
+            state.data[questionId] = value;
+            nextStep();
+        }
+
+        function handleStarRating(questionId, rating) {
+            state.data[questionId] = rating;
+            nextStep();
+        }
+
+        function handleServiceSelection(service) {
+            const index = state.data.servicos_desejados.indexOf(service);
+            if (index > -1) {
+                state.data.servicos_desejados.splice(index, 1);
+            } else {
+                state.data.servicos_desejados.push(service);
+            }
+            renderStep(false); // Renderiza a mesma etapa sem transição para atualizar botões
+        }
+
+        function submitForm() {
+            const form = document.getElementById('client-form');
+            const formData = new FormData(form);
+            
+            // 1. Validação básica dos campos de texto
+            const requiredFields = ['nome_completo', 'nome_empresa', 'nicho', 'paleta_cores'];
+            for (const field of requiredFields) {
+                const value = formData.get(field);
+                if (!value || value.trim() === '') {
+                    showError(`Por favor, preencha o campo: ${field.replace('_', ' ')}.`);
+                    return;
+                }
+                state.data[field] = value.trim();
+            }
+
+            // 2. Validação e coleta dos campos de botão
+            const possuiLogo = formData.get('possui_logotipo');
+            if (!possuiLogo) {
+                showError('Por favor, selecione se possui um logotipo.');
+                return;
+            }
+            state.data.possui_logotipo = possuiLogo;
+            
+            if (state.data.servicos_desejados.length === 0) {
+                 showError('Selecione pelo menos um serviço desejado.');
+                 return;
+            }
+
+            // Tudo validado, avança para o loading
+            nextStep();
+        }
+
+        async function generateReportAndAdvance() {
+            state.loading = true;
+            renderStep(); // Renderiza o estado de loading
+
+            // Mapeamento dos dados para o prompt da IA
+            const userData = state.data;
+            const prompt = `
+                Como um analista de marketing digital, gere um mini relatório de diagnóstico digital baseado nas seguintes respostas do cliente para a amplysocial, agência especializada em redes sociais.
+
+                O relatório deve ser conciso, inspirador e acessível, com foco em autoridade e confiança. Deve OBRIGATORIAMENTE ser retornado em formato JSON com as chaves: 'nivel', 'melhorias' e 'recomendacao'.
+
+                Dados do Cliente:
+                - Satisfação com o Instagram (1-5 estrelas): ${userData.satisfacao_insta}
+                - Entendimento de Gestão de Redes: ${userData.entendimento_gestao}
+                - Identidade Visual Definida: ${userData.identidade_visual}
+                - Conteúdo com Estratégia: ${userData.estrategia_conteudo}
+                - Nicho da Empresa: ${userData.nicho}
+                - Paleta de Cores: ${userData.paleta_cores}
+                - Possui Logotipo: ${userData.possui_logotipo}
+                - Serviços Desejados: ${userData.servicos_desejados.join(', ')}
+
+                Analise as respostas para preencher o JSON:
+                1. 'nivel' (Nível de Presença Digital: Iniciante, Intermediário, Avançado).
+                2. 'melhorias' (Principais Pontos de Melhoria: Frase com até 15 palavras).
+                3. 'recomendacao' (Recomendação Principal: Frase com até 15 palavras).
+
+                Exemplo de JSON de Saída:
+                {
+                    "nivel": "Intermediário",
+                    "melhorias": "Identidade visual inconsistente e falta de estratégia de conteúdo",
+                    "recomendacao": "Investir em gestão de redes sociais e branding estratégico"
+                }
+            `;
+
+            const payload = {
+                contents: [{ parts: [{ text: prompt }] }],
+                systemInstruction: { parts: [{ text: "Você é um analista de marketing digital de alto nível. Sua resposta deve ser apenas o objeto JSON formatado, sem introduções ou explicações adicionais." }] },
+                generationConfig: {
+                    responseMimeType: "application/json",
+                    responseSchema: {
+                        type: "OBJECT",
+                        properties: {
+                            "nivel": { "type": "STRING", description: "Nível de Presença Digital (Iniciante, Intermediário, Avançado)" },
+                            "melhorias": { "type": "STRING", description: "Principais Pontos de Melhoria (Frase concisa)" },
+                            "recomendacao": { "type": "STRING", description: "Recomendação Principal (Frase concisa)" },
+                        },
+                        propertyOrdering: ["nivel", "melhorias", "recomendacao"]
+                    }
+                }
+            };
+
+            try {
+                const response = await callApiWithBackoff(geminiUrl, payload);
+                const jsonText = response.candidates?.[0]?.content?.parts?.[0]?.text;
+                
+                if (jsonText) {
+                    state.aiReport = JSON.parse(jsonText);
+                    await saveDataToFirestore(); // Salva o lead antes de avançar
+                } else {
+                    // Fallback para relatório simples se a IA falhar ou retornar vazio
+                    state.aiReport = {
+                        nivel: 'Indeterminado',
+                        melhorias: 'Não foi possível gerar um relatório detalhado. Entre em contato!',
+                        recomendacao: 'Clique no botão abaixo para falar com um especialista.'
+                    };
+                    showError("Houve um erro na geração do relatório de IA. Usando diagnóstico padrão.");
+                }
+            } catch (error) {
+                console.error("Erro na chamada da API Gemini:", error);
+                state.aiReport = {
+                    nivel: 'Indeterminado',
+                    melhorias: 'Falha na comunicação com a IA. Nossos especialistas farão a análise.',
+                    recomendacao: 'Fale com a amplysocial imediatamente para uma análise manual e proposta.'
+                };
+                showError("Erro: Não foi possível obter o relatório de IA. Prosseguindo com o diagnóstico padrão.");
+            } finally {
+                state.loading = false;
+                state.currentStep = STAGES.REPORT;
+                renderStep(); // Exibe o relatório
+            }
+        }
+        
+        function generateWhatsappLink() {
+            const data = state.data;
+            const report = state.aiReport;
+
+            const reportSummary = `\n🔍 Diagnóstico amplysocial:\nNível: ${report.nivel}\nMelhorias: ${report.melhorias}\nRecomendação: ${report.recomendacao}`;
+
+            const message = `💬 Novo diagnóstico recebido via amplyconnect:\n` +
+                            `Nome: ${data.nome_completo}\n` +
+                            `Empresa: ${data.nome_empresa}\n` +
+                            `Nicho: ${data.nicho}\n` +
+                            `Paleta de Cores: ${data.paleta_cores}\n` +
+                            `Possui Logo: ${data.possui_logotipo === 'sim' ? 'Sim' : 'Não'}\n` +
+                            `Serviços de Interesse: ${data.servicos_desejados.join(', ')}\n\n` +
+                            `Respostas Rápidas:\n` +
+                            ` - Satisfação (1-5): ${data.satisfacao_insta}\n` +
+                            ` - Entendimento Gestão: ${data.entendimento_gestao}\n` +
+                            ` - Identidade Visual: ${data.identidade_visual}\n` +
+                            ` - Conteúdo Estratégia: ${data.estrategia_conteudo}\n\n` +
+                            `Resumo da IA: ${reportSummary}`;
+
+            return `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(message)}`;
+        }
+
+
+        // 7. Renderização (UI)
+        function renderStep(transition = true) {
+            const contentDiv = document.getElementById('content');
+            let html = '';
+
+            if (transition) {
+                // Aplica classes de transição antes de atualizar o conteúdo
+                contentDiv.classList.remove('transition-enter-active', 'transition-enter-from');
+                contentDiv.classList.add('transition-leave-active', 'transition-leave-to');
+
+                // Espera a transição de saída e, em seguida, atualiza o conteúdo e inicia a transição de entrada
+                setTimeout(() => {
+                    contentDiv.innerHTML = getStepContent(state.currentStep);
+                    contentDiv.classList.remove('transition-leave-active', 'transition-leave-to');
+                    contentDiv.classList.add('transition-enter-active', 'transition-enter-from');
+                    // Força o fluxo de reentrada
+                    setTimeout(() => contentDiv.classList.remove('transition-enter-from'), 50);
+                }, 300); // Duração da transição CSS
+            } else {
+                contentDiv.innerHTML = getStepContent(state.currentStep);
+            }
+            
+            updateProgress();
+        }
+
+        function getStepContent(step) {
+            // Slogan em laranja
+            const slogan = `<p class="text-[#ff3c00] text-sm mb-6 font-semibold">"ampliando suas redes sociais"</p>`;
+
+            switch (step) {
+                case STAGES.WELCOME:
+                    return `
+                        <div class="text-center transition-content">
+                            <h1 class="text-4xl font-extrabold text-[#ff3c00] mb-2">amplysocial</h1>
+                            ${slogan}
+                            <p class="text-xl font-light mb-8">
+                                👋 Olá! Que bom ter você aqui.
+                            </p>
+                            <p class="text-2xl font-bold mb-10">
+                                Vamos descobrir juntos como está o Instagram da sua empresa?
+                            </p>
+                            <button onclick="nextStep()" class="btn-primary w-full py-4 rounded-xl shadow-lg hover:shadow-[#ff3c00]/50">
+                                COMEÇAR DIAGNÓSTICO
+                            </button>
+                        </div>
+                    `;
+
+                case STAGES.Q1_SATISFACTION:
+                case STAGES.Q2_UNDERSTANDING:
+                case STAGES.Q3_VISUAL_IDENTITY:
+                case STAGES.Q4_STRATEGY:
+                    const qIndex = step - 1;
+                    const q = questions[qIndex];
+                    let inputHtml = '';
+
+                    if (q.type === 'stars') {
+                        inputHtml = `
+                            <div class="flex justify-center space-x-3 mt-8">
+                                ${q.options.map(i => `
+                                    <button onclick="handleStarRating('${q.id}', ${i})"
+                                        class="btn-secondary text-2xl p-3 w-12 h-12 rounded-full transition-all duration-150 ease-in-out hover:scale-110 
+                                        ${state.data[q.id] === i ? 'active' : ''}">
+                                        ${i}
+                                    </button>
+                                `).join('')}
+                            </div>
+                            <p class="text-center text-sm mt-4 text-gray-400">
+                                (1 = Não Satisfeito, 5 = Totalmente Satisfeito)
+                            </p>
+                        `;
+                    } else if (q.type === 'buttons') {
+                         inputHtml = `
+                            <div class="flex flex-col space-y-4 mt-8">
+                                ${q.options.map(opt => `
+                                    <button onclick="handleQuestionAnswer('${q.id}', '${opt.value}')"
+                                        class="btn-secondary w-full py-3 rounded-xl transition-all duration-150 ease-in-out
+                                        ${state.data[q.id] === opt.value ? 'active' : ''}">
+                                        ${opt.text}
+                                    </button>
+                                `).join('')}
+                            </div>
+                        `;
+                    }
+
+                    return `
+                        <h2 class="text-2xl font-bold text-center text-[#ffffff] mb-10">
+                            ${q.label}
+                        </h2>
+                        ${inputHtml}
+                    `;
+                
+                case STAGES.INTERMEDIATE:
+                    return `
+                        <div class="text-center py-12">
+                            <span class="text-5xl mb-4 block">🚀</span>
+                            <h2 class="text-3xl font-extrabold text-[#ff3c00] mb-4">Quase lá!</h2>
+                            <p class="text-xl font-light">
+                                Ótimo! Agora só mais alguns detalhes pra gente montar sua proposta personalizada 👇
+                            </p>
+                            <button onclick="nextStep()" class="btn-primary w-full py-3 rounded-xl mt-8">
+                                CONTINUAR PARA O FORMULÁRIO
+                            </button>
+                        </div>
+                    `;
+
+                case STAGES.FORM:
+                    const logoButtons = ['sim', 'não'];
+                    return `
+                        <form id="client-form" onsubmit="event.preventDefault(); submitForm();">
+                            <h2 class="text-2xl font-bold text-center text-[#ff3c00] mb-8">
+                                Dados da sua Empresa
+                            </h2>
+
+                            <div class="space-y-6">
+                                <label class="block">
+                                    <span class="text-gray-300 block mb-1">Nome Completo</span>
+                                    <input type="text" name="nome_completo" value="${state.data.nome_completo}" placeholder="Seu nome" required />
+                                </label>
+                                <label class="block">
+                                    <span class="text-gray-300 block mb-1">Nome da Empresa</span>
+                                    <input type="text" name="nome_empresa" value="${state.data.nome_empresa}" placeholder="Ex: amplysocial" required />
+                                </label>
+                                <label class="block">
+                                    <span class="text-gray-300 block mb-1">Nicho de Atuação</span>
+                                    <input type="text" name="nicho" value="${state.data.nicho}" placeholder="Ex: Marketing Digital, Nutrição, Moda" required />
+                                </label>
+                                <label class="block">
+                                    <span class="text-gray-300 block mb-1">Paleta de Cores (Principais)</span>
+                                    <input type="text" name="paleta_cores" value="${state.data.paleta_cores}" placeholder="Ex: Laranja, Preto e Branco" required />
+                                </label>
+                                
+                                <div class="block">
+                                    <span class="text-gray-300 block mb-3">Possui logotipo?</span>
+                                    <div class="flex space-x-4">
+                                        ${logoButtons.map(val => `
+                                            <label class="flex-1">
+                                                <input type="radio" name="possui_logotipo" value="${val}" class="hidden" 
+                                                    ${state.data.possui_logotipo === val ? 'checked' : ''} />
+                                                <button type="button" onclick="document.querySelector('input[name=possui_logotipo][value=${val}]').checked = true; state.data.possui_logotipo = '${val}'; renderStep(false);" 
+                                                        class="btn-secondary w-full py-3 rounded-xl transition-all duration-150 ease-in-out 
+                                                        ${state.data.possui_logotipo === val ? 'active' : ''}">
+                                                    ${val.toUpperCase()}
+                                                </button>
+                                            </label>
+                                        `).join('')}
+                                    </div>
+                                </div>
+
+                                <div class="block">
+                                    <span class="text-gray-300 block mb-3">Tipo de Serviço Desejado (Multi-seleção)</span>
+                                    <div class="grid grid-cols-2 gap-3">
+                                        ${serviceOptions.map(service => `
+                                            <button type="button" onclick="handleServiceSelection('${service.replace(/'/g, "\\'")}')" 
+                                                    class="py-2 px-3 text-sm rounded-lg border-2 transition-colors 
+                                                    ${state.data.servicos_desejados.includes(service) 
+                                                        ? 'bg-[#ff3c00] text-black border-[#ff3c00] font-semibold' 
+                                                        : 'bg-black text-white border-[#333333] hover:border-[#ff3c00]'}">
+                                                ${service}
+                                            </button>
+                                        `).join('')}
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <button type="submit" class="btn-primary w-full py-4 rounded-xl mt-10">
+                                GERAR DIAGNÓSTICO AGORA
+                            </button>
+                        </form>
+                    `;
+
+                case STAGES.LOADING:
+                    return `
+                        <div class="text-center py-20">
+                            <div class="animate-spin inline-block w-10 h-10 border-4 border-t-4 border-r-4 border-[#ff3c00] border-gray-600 rounded-full mb-6"></div>
+                            <h2 class="text-3xl font-extrabold text-[#ffffff]">
+                                Analisando seus dados...
+                            </h2>
+                            <p class="text-lg font-light text-gray-400 mt-2">
+                                A Inteligência Artificial está gerando seu mini relatório personalizado.
+                            </p>
+                        </div>
+                    `;
+
+                case STAGES.REPORT:
+                    const report = state.aiReport;
+                    const whatsappLink = generateWhatsappLink();
+                    
+                    return `
+                        <div class="text-center">
+                            <h2 class="text-3xl font-extrabold text-[#ff3c00] mb-8">
+                                ✅ Diagnóstico Concluído!
+                            </h2>
+                            
+                            <!-- Mini Relatório de IA -->
+                            <div class="bg-black p-6 rounded-xl border-2 border-[#ff3c00] shadow-2xl shadow-[#ff3c00]/30 mb-10 text-left">
+                                <h3 class="text-xl font-bold mb-4 text-[#ff3c00]">
+                                    🔍 DIAGNÓSTICO AMPLYSOCIAL
+                                </h3>
+                                <p class="mb-3">
+                                    <span class="font-bold text-white">Nível de Presença Digital:</span> 
+                                    <span class="text-lg font-extrabold text-[#ff3c00]">${report.nivel.toUpperCase()}</span>
+                                </p>
+                                <hr class="border-[#333333] my-3">
+                                <p class="mb-3">
+                                    <span class="font-bold text-white">Principais Pontos de Melhoria:</span> 
+                                    ${report.melhorias}
+                                </p>
+                                <p class="mb-0">
+                                    <span class="font-bold text-white">Recomendação Estratégica:</span> 
+                                    ${report.recomendacao}
+                                </p>
+                            </div>
+
+                            <p class="text-lg font-light mb-8">
+                                Seus resultados e todos os dados foram salvos. Vamos dar o próximo passo?
+                            </p>
+                            
+                            <!-- Botão de CTA para WhatsApp -->
+                            <a href="${whatsappLink}" target="_blank" class="btn-primary w-full py-4 rounded-xl flex items-center justify-center space-x-2 shadow-lg hover:shadow-[#ff3c00]/50">
+                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512" class="w-5 h-5 fill-black">
+                                    <path d="M380.9 97.1C339.4 55.4 283.4 32 223.9 32c-122.4 0-221.7 99.3-221.7 221.7 0 39.5 10.9 77.1 31.5 110.8L3 480l102.7-27a220.6 220.6 0 0 0 105.7 27c122.4 0 221.7-99.3 221.7-221.7-.1-60.5-23.4-116.5-65.7-158.8zM223.9 448c-34.9 0-69-10.3-98.7-29.8l-7.5-4.4-78.5 20.7 21.7-76.4-5-8A196 196 0 0 1 23.8 253.7c0-107.5 87.2-194.7 194.7-194.7S413.2 146.2 413.2 253.7c0 52.4-20.4 101-57.7 138.3s-85.9 57.7-138.3 57.7zm59.2-209.4c-2.7-1.4-15.6-7.8-18-8.7-2.4-.9-4.1-1.4-5.8 1.4-1.7 2.7-6.5 8.7-7.9 10.4-1.4 1.7-2.9 1.9-5.3.6s-10.4-3.8-19.9-12.3c-6.8-5.8-11.4-12.9-13.4-16.3-2-3.4-.2-5.2 1.2-6.5 1.2-1.2 2.7-3.4 4.1-5.1 1.4-1.7 1.9-3.2.9-5-1.4-1.7-5.8-13.8-8-18.9-2.2-5.1-4.5-4.4-6.2-4.5-1.7-.1-3.6-.1-5.5-.1-1.9 0-5.1.8-7.8 3.8-2.7 2.9-10.4 10.2-10.4 24.7s10.7 28.6 12.1 30.3c1.4 1.7 20.9 31.8 50.8 44.5 7.1 3 12.7 4.8 17.1 6.3 7.8 2.7 14.8 2.3 20.4 1.4 6.2-1 15.6-6.4 17.8-12.6s2.2-11.6 1.5-12.6c-.7-1-2.4-1.4-5.1-2.8z"/>
+                                </svg>
+                                <span>FALAR COM UM ESPECIALISTA</span>
+                            </a>
+                        </div>
+                    `;
+                
+                default:
+                    return `<p class="text-red-500 text-center">Etapa não encontrada: ${step}</p>`;
+            }
+        }
+
+        // Expondo funções para acesso no HTML (onClick)
+        window.nextStep = nextStep;
+        window.handleQuestionAnswer = handleQuestionAnswer;
+        window.handleStarRating = handleStarRating;
+        window.handleServiceSelection = handleServiceSelection;
+        window.submitForm = submitForm;
+        window.state = state; // Para debug
+
+        // Inicia a aplicação após o carregamento do DOM
+        window.onload = initFirebase;
+    </script>
+</body>
+</html>
